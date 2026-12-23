@@ -1,4 +1,4 @@
-package main
+package sentinel
 
 const helpText = `Sentinel - validador de convenções de nomenclatura de arquivos
 
