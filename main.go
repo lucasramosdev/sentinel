@@ -33,10 +33,15 @@ func main() {
 	configDir := flag.String("config", ".rules", "diretório com os arquivos YAML de regras")
 	outputMode := flag.String("output", "ai", "modo de visualização: ai (padrão) ou human")
 	flag.StringVar(outputMode, "o", "ai", "alias para --output")
+	failOn := flag.String("fail-on", "error", "quando falhar: error (padrão) ou warning")
 	flag.Parse()
 
 	if *outputMode != "ai" && *outputMode != "human" {
 		fmt.Fprintf(os.Stderr, "Valor inválido para --output: %q (use \"ai\" ou \"human\")\n", *outputMode)
+		os.Exit(1)
+	}
+	if *failOn != "error" && *failOn != "warning" {
+		fmt.Fprintf(os.Stderr, "Valor inválido para --fail-on: %q (use \"error\" ou \"warning\")\n", *failOn)
 		os.Exit(1)
 	}
 
@@ -62,7 +67,20 @@ func main() {
 
 	printResult(*outputMode, orphanedFiles, violations)
 
-	if len(orphanedFiles) > 0 || len(violations) > 0 {
+	if shouldFail(*failOn, orphanedFiles, violations) {
 		os.Exit(1)
 	}
+}
+
+// shouldFail define o exit code conforme --fail-on ("error" ou "warning").
+func shouldFail(failOn string, orphans []string, violations []Violation) bool {
+	if len(orphans) > 0 {
+		return true
+	}
+	for _, v := range violations {
+		if failOn == "warning" || v.effectiveSeverity() == "error" {
+			return true
+		}
+	}
+	return false
 }

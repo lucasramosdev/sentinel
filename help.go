@@ -14,6 +14,8 @@ FLAGS (validação):
                        "ai": saída estruturada/estável, ideal para agentes de IA e logs.
                        "human": agrupada por arquivo, resumida e colorida em terminal
                                 (respeita NO_COLOR; sem cor quando a saída é redirecionada).
+  --fail-on string     Quando o comando falha (exit 1): "error" (padrão) ou "warning".
+                       Por padrão warnings são impressos mas não alteram o exit code.
 
 FLAGS (init):
   --root, -r string    Diretório onde a estrutura será criada (padrão: ".")
@@ -50,17 +52,38 @@ COMO AS REGRAS FUNCIONAM:
   6. Sufixos de extensão: aceita .yaml e .yml; o nome base vira a extensão alvo.
 
 REGRAS ESTRUTURAIS (FASE 2) - chave "structure" no YAML:
-  Estrutura opcional, chaveada pelo nome da regra em "names":
-    paths:          globs de caminho relativo permitidos (suporta **, *, ?)
-    annotations:      regex de anotações/decorators exigidos (ex: "@Service");
-                      em Go, comentários servem como marcadores (ex: "// @Handler")
-    forbidImports:    regex de imports proibidos (comparados ao caminho do import)
-    forbidReferences: regex de referências/símbolos proibidos (apenas .go).
-                      Captura identifiers e selectors completos, então
-                      "http\\.StatusConflict" não bloqueia "http.DetectContentType"
-    typeName:         regex que todo tipo declarado no arquivo deve cumprir
-                      (classes/interfaces/enums/records em Java/TS; structs/types em Go)
+  Estrutura opcional, chaveada pelo nome da regra em "names" ou "paths".
+  Campos do mesmo contrato são combinados com AND, exceto anyOf (OR).
+    paths:                globs de caminho relativo permitidos (suporta **, *, ?)
+    annotations:          todos os regex devem casar com algum comentário/anotação
+                          (em Go comentários; em Java/TS annotations/decorators)
+    forbidAnnotations:    erro se algum comentário/anotação casar com algum regex
+    annotationsAny:       pelo menos um regex deve casar com algum comentário/anotação
+    annotationsText:      regex aplicados ao texto de TODOS os comentários/anotações
+                          concatenados em ordem de fonte, separados por "\n"
+    forbidImports:        regex de imports proibidos (comparados ao caminho do import)
+    forbidReferences:     regex de referências proibidas (apenas .go; identifiers e
+                          selectors completos, ex: http.StatusConflict)
+    requireReferences:    todas as regex devem existir nas referências (AND; .go)
+    requireReferencesAny: pelo menos um regex deve existir nas referências (OR; .go)
+    forbidText:           erro se algum regex casar com o conteúdo bruto do arquivo
+    requireText:          todos os regex precisam casar com o conteúdo bruto
+    requireTextAny:       pelo menos um regex precisa casar com o conteúdo bruto
+    typeName:             regex que todo tipo declarado no arquivo deve cumprir
+                          (classes/interfaces/enums/records em Java/TS; structs/types em Go)
+    when:                 condição para aplicar o contrato (AND entre blocos):
+                            annotationsAny / referencesAny / importsAny / sourceAny
+                          Cada bloco *Any passa se algum regex casar; se a condição
+                          for falsa, o contrato inteiro é ignorado para o arquivo.
+    anyOf:                lista de alternativas (mesmos campos de contrato, com
+                          "name" opcional). Passa se ao menos uma alternativa não
+                          gerar violações. Se todas falharem, emite uma única
+                          violação no contrato pai. Recursivo.
+    severity:             "error" (padrão) ou "warning"; propaga para violações do
+                          contrato e de suas alternativas anyOf.
   Linguagens com parsing via Tree-sitter: .go, .java, .ts, .tsx.
+  Regras de texto (forbidText/requireText/requireTextAny) e when.sourceAny valem
+  para qualquer extensão; regras de referências valem apenas para .go.
 
 REGRAS DE DIRETÓRIO - chave "directories" no YAML:
   Valida diretórios como unidade, independentemente de arquivos individuais:

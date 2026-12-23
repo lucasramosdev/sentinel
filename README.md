@@ -60,6 +60,7 @@ sentinel help
 | `--root`, `-r` | `.` | Diretório raiz a validar (ou onde o `init` cria os arquivos) |
 | `--config` | `.rules` | Diretório com os YAMLs de regras |
 | `--output`, `-o` | `ai` | Modo de visualização: `ai` (saída estruturada/estável) ou `human` (agrupada por arquivo, resumida e colorida em terminal) |
+| `--fail-on` | `error` | Quando falhar (exit 1): `error` (apenas violações `error`) ou `warning` (qualquer warning também falha) |
 | `--ext`, `-e` | vazio | (somente `init`) Extensões separadas por vírgula para criar `.rules/<ext>.yaml` com template; se omitida, nenhum YAML é criado |
 
 Saída:
@@ -125,11 +126,30 @@ paths:
 
 structure:
   services:
+    severity: error                          # error (padrão) ou warning
     paths: ["**/service/**"]                # diretórios permitidos (glob com **, *, ?)
-    annotations: ["@Service"]               # annotations/decorators exigidos
+    annotations: ["@Service"]               # todos exigidos (comentários/anotações)
+    forbidAnnotations: ["(?i)^//\\s*(Arrange|Act|Assert)\\b"]
+    annotationsAny: ["^//\\s*Given\\b", "^//\\s*When\\b"]   # pelo menos um
+    annotationsText: ["(?s)Given.*When.*Then"]                   # texto concatenado em ordem
     forbidImports: ["\\.controller\\.", "\\.infra\\."]
     forbidReferences: ["http\\.StatusConflict"]  # símbolos proibidos (apenas .go)
+    requireReferences: ["^(ginkgo\\.)?Describe$"]  # todos exigidos (apenas .go)
+    requireReferencesAny: ["@Entity", "@Table"]      # pelo menos um (apenas .go)
+    forbidText: ["TODO"]                    # conteúdo bruto do arquivo
+    requireText: ["package "]
+    requireTextAny: ["// Given", "Describe"]
     typeName: "^[A-Z][a-zA-Z0-9]+Service$"  # regex para todo tipo declarado no arquivo
+    when:                                   # opcional: só aplica se a condição for verdadeira
+      annotationsAny: ["^//\\s*Given\\b"]
+      referencesAny: ["status"]
+      importsAny: ["net/http"]
+      sourceAny: ["response\\.Code"]
+    anyOf:                                  # opcional: OR entre alternativas
+      - name: comentarios
+        annotations: ["^//\\s*Given\\b", "^//\\s*When\\b", "^//\\s*Then\\b"]
+      - name: ginkgo
+        requireReferences: ["^(ginkgo\\.)?Describe$", "^(ginkgo\\.)?It$"]
   dtos:
     paths: ["**/dto/**"]
     typeName: "^[A-Z][a-zA-Z0-9]+DTO$"
@@ -139,8 +159,16 @@ structure:
 - **`annotations`**: Java valida `@Annotation` em declarações de tipo; TS valida `@decorator` em classes; Go usa comentários como marcadores (ex.: `// @Handler`).
 - **`forbidImports`**: cada import do arquivo é testado contra os regex; se casar, violação.
 - **`forbidReferences`** (apenas `.go`): regex contra referências do arquivo (identifiers e selectors completos). Permite distinguir símbolos do mesmo pacote: `http\.StatusConflict` bloqueia `http.StatusConflict` sem bloquear `http.DetectContentType`. Útil para impedir que rotas chamem `Repository` diretamente.
+- **`forbidAnnotations` / `annotationsAny` / `annotationsText`**: restrições e alternativas sobre comentários/anotações; `annotationsText` recebe todos concatenados em ordem de fonte separados por `\n` (permite validar ordem).
+- **`requireReferences` (AND) / `requireReferencesAny` (OR)** (apenas `.go`): exigem referências/símbolos presentes no arquivo.
+- **`forbidText` / `requireText` / `requireTextAny`**: regras sobre o conteúdo bruto do arquivo; valem para qualquer extensão.
+- **`when`**: condição de aplicação com `annotationsAny`, `referencesAny`, `importsAny`, `sourceAny` combinados com AND; se falsa, o contrato é ignorado para o arquivo.
+- **`anyOf`**: alternativas de contrato (OR); passa se ao menos uma não gerar violações. Se todas falharem, emite uma única violação no contrato pai citando as alternativas tentadas. Recursivo. Alternativas usam a severidade do contrato pai.
+- **`severity`**: `error` (padrão) ou `warning`. Warnings são exibidos mas não falham o comando por padrão; use `--fail-on warning` para fazê-los falhar.
 - **`typeName`**: todos os tipos de topo declarados devem casar com o regex (classes/interfaces/enums/records em Java/TS; `type X ...` em Go). Sem tipo declarado também é violação.
 - Linguagens com parsing via Tree-sitter: `.go`, `.java`, `.ts`, `.tsx`.
+
+Campos de um mesmo contrato são combinados com AND, exceto `anyOf` (OR). O Sentinel não contém regras específicas de linguagem/estilo: primitivas genéricas permitem expressar convenções (inclusive BDD) inteiramente no YAML.
 
 ### Regras de diretório
 

@@ -11,20 +11,64 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Contract define regras estruturais aplicadas aos arquivos que casam com uma
-// regra de nomenclatura (chave em "names").
-type Contract struct {
-	Annotations      []string `yaml:"annotations"`
-	ForbidImports    []string `yaml:"forbidImports"`
-	ForbidReferences []string `yaml:"forbidReferences"`
-	TypeName         string   `yaml:"typeName"`
-	Paths            []string `yaml:"paths"`
+// FileCondition restringe quando um contrato se aplica a um arquivo.
+// Todos os blocos presentes são combinados com AND; dentro de cada bloco
+// "*Any" basta um regex casar.
+type FileCondition struct {
+	AnnotationsAny []string `yaml:"annotationsAny"`
+	ReferencesAny  []string `yaml:"referencesAny"`
+	ImportsAny     []string `yaml:"importsAny"`
+	SourceAny      []string `yaml:"sourceAny"`
 
-	annotationRes      []*regexp.Regexp
-	forbidImportRes    []*regexp.Regexp
-	forbidReferenceRes []*regexp.Regexp
-	typeNameRe         *regexp.Regexp
-	pathRes            []*regexp.Regexp
+	annotationAnyRes []*regexp.Regexp
+	referenceAnyRes  []*regexp.Regexp
+	importAnyRes     []*regexp.Regexp
+	sourceAnyRes     []*regexp.Regexp
+}
+
+// Contract define regras estruturais aplicadas aos arquivos que casam com uma
+// regra de nomenclatura (chave em "names" ou "paths").
+// Campos de um mesmo contrato são combinados com AND, exceto AnyOf (OR entre
+// alternativas).
+type Contract struct {
+	Name     string         `yaml:"name"`
+	Severity string         `yaml:"severity"`
+	When     *FileCondition `yaml:"when"`
+
+	Annotations       []string `yaml:"annotations"`
+	ForbidAnnotations []string `yaml:"forbidAnnotations"`
+	AnnotationsAny    []string `yaml:"annotationsAny"`
+	AnnotationsText   []string `yaml:"annotationsText"`
+
+	ForbidImports        []string `yaml:"forbidImports"`
+	ForbidReferences     []string `yaml:"forbidReferences"`
+	RequireReferences    []string `yaml:"requireReferences"`
+	RequireReferencesAny []string `yaml:"requireReferencesAny"`
+
+	ForbidText     []string `yaml:"forbidText"`
+	RequireText    []string `yaml:"requireText"`
+	RequireTextAny []string `yaml:"requireTextAny"`
+
+	TypeName string   `yaml:"typeName"`
+	Paths    []string `yaml:"paths"`
+
+	// AnyOf é avaliado como OR: o arquivo passa se ao menos uma alternativa
+	// não gerar violações. Alternativas podem conter outro AnyOf recursivamente.
+	AnyOf []Contract `yaml:"anyOf"`
+
+	annotationRes          []*regexp.Regexp
+	forbidAnnotationRes    []*regexp.Regexp
+	annotationsAnyRes      []*regexp.Regexp
+	annotationsTextRes     []*regexp.Regexp
+	forbidImportRes        []*regexp.Regexp
+	forbidReferenceRes     []*regexp.Regexp
+	requireReferenceRes    []*regexp.Regexp
+	requireReferenceAnyRes []*regexp.Regexp
+	forbidTextRes          []*regexp.Regexp
+	requireTextRes         []*regexp.Regexp
+	requireTextAnyRes      []*regexp.Regexp
+	typeNameRe             *regexp.Regexp
+	pathRes                []*regexp.Regexp
 }
 
 // DirectoryRule valida diretórios como unidade: todo diretório cujo caminho
@@ -171,32 +215,63 @@ func loadConfigs(dir string) (map[string]LanguageConfig, error) {
 	return configsByExt, nil
 }
 
+func compileRegexList(field string, patterns []string) ([]*regexp.Regexp, error) {
+	res := make([]*regexp.Regexp, 0, len(patterns))
+	for _, p := range patterns {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s inválido %q: %w", field, p, err)
+		}
+		res = append(res, re)
+	}
+	return res, nil
+}
+
 func (c *Contract) compile() error {
-	c.annotationRes = nil
-	for _, p := range c.Annotations {
-		re, err := regexp.Compile(p)
-		if err != nil {
-			return fmt.Errorf("annotations inválido %q: %w", p, err)
-		}
-		c.annotationRes = append(c.annotationRes, re)
+	var err error
+
+	if c.Severity != "" && c.Severity != "error" && c.Severity != "warning" {
+		return fmt.Errorf("severity inválido %q (use \"error\" ou \"warning\")", c.Severity)
 	}
 
-	c.forbidImportRes = nil
-	for _, p := range c.ForbidImports {
-		re, err := regexp.Compile(p)
-		if err != nil {
-			return fmt.Errorf("forbidImports inválido %q: %w", p, err)
+	if c.When != nil {
+		if err := c.When.compile(); err != nil {
+			return err
 		}
-		c.forbidImportRes = append(c.forbidImportRes, re)
 	}
 
-	c.forbidReferenceRes = nil
-	for _, p := range c.ForbidReferences {
-		re, err := regexp.Compile(p)
-		if err != nil {
-			return fmt.Errorf("forbidReferences inválido %q: %w", p, err)
-		}
-		c.forbidReferenceRes = append(c.forbidReferenceRes, re)
+	if c.annotationRes, err = compileRegexList("annotations", c.Annotations); err != nil {
+		return err
+	}
+	if c.forbidAnnotationRes, err = compileRegexList("forbidAnnotations", c.ForbidAnnotations); err != nil {
+		return err
+	}
+	if c.annotationsAnyRes, err = compileRegexList("annotationsAny", c.AnnotationsAny); err != nil {
+		return err
+	}
+	if c.annotationsTextRes, err = compileRegexList("annotationsText", c.AnnotationsText); err != nil {
+		return err
+	}
+	if c.forbidImportRes, err = compileRegexList("forbidImports", c.ForbidImports); err != nil {
+		return err
+	}
+	if c.forbidReferenceRes, err = compileRegexList("forbidReferences", c.ForbidReferences); err != nil {
+		return err
+	}
+	if c.requireReferenceRes, err = compileRegexList("requireReferences", c.RequireReferences); err != nil {
+		return err
+	}
+	if c.requireReferenceAnyRes, err = compileRegexList("requireReferencesAny", c.RequireReferencesAny); err != nil {
+		return err
+	}
+	if c.forbidTextRes, err = compileRegexList("forbidText", c.ForbidText); err != nil {
+		return err
+	}
+	if c.requireTextRes, err = compileRegexList("requireText", c.RequireText); err != nil {
+		return err
+	}
+	if c.requireTextAnyRes, err = compileRegexList("requireTextAny", c.RequireTextAny); err != nil {
+		return err
 	}
 
 	c.typeNameRe = nil
@@ -216,7 +291,42 @@ func (c *Contract) compile() error {
 		}
 		c.pathRes = append(c.pathRes, re)
 	}
+
+	for i := range c.AnyOf {
+		if err := c.AnyOf[i].compile(); err != nil {
+			return fmt.Errorf("anyOf[%d]: %w", i, err)
+		}
+	}
 	return nil
+}
+
+func (w *FileCondition) compile() error {
+	var err error
+	if w.annotationAnyRes, err = compileRegexList("when.annotationsAny", w.AnnotationsAny); err != nil {
+		return err
+	}
+	if w.referenceAnyRes, err = compileRegexList("when.referencesAny", w.ReferencesAny); err != nil {
+		return err
+	}
+	if w.importAnyRes, err = compileRegexList("when.importsAny", w.ImportsAny); err != nil {
+		return err
+	}
+	if w.sourceAnyRes, err = compileRegexList("when.sourceAny", w.SourceAny); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (w *FileCondition) empty() bool {
+	return len(w.AnnotationsAny) == 0 && len(w.ReferencesAny) == 0 &&
+		len(w.ImportsAny) == 0 && len(w.SourceAny) == 0
+}
+
+func (c *Contract) effectiveSeverity() string {
+	if c.Severity == "" {
+		return "error"
+	}
+	return c.Severity
 }
 
 // compilePathGlob converte um glob de caminho relativo em regex, com suporte a:

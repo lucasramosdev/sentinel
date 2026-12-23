@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	ts "github.com/tree-sitter/go-tree-sitter"
@@ -14,9 +15,17 @@ import (
 
 // Violation representa uma violação de contrato ou de estrutura de pastas.
 type Violation struct {
-	Path    string
-	Rule    string
-	Message string
+	Path     string
+	Rule     string
+	Severity string
+	Message  string
+}
+
+func (v Violation) effectiveSeverity() string {
+	if v.Severity == "" {
+		return "error"
+	}
+	return v.Severity
 }
 
 type fileInfo struct {
@@ -33,6 +42,46 @@ var supportedLanguages = map[string]bool{
 	".tsx":  true,
 }
 
+// fileContext carrega sob demanda o conteúdo bruto e a análise AST do arquivo.
+type fileContext struct {
+	path    string
+	relPath string
+	ext     string
+
+	src       []byte
+	srcLoaded bool
+	srcErr    error
+
+	info       fileInfo
+	infoLoaded bool
+	infoErr    error
+}
+
+func (c *fileContext) source() ([]byte, error) {
+	if !c.srcLoaded {
+		c.srcLoaded = true
+		c.src, c.srcErr = os.ReadFile(c.path)
+	}
+	return c.src, c.srcErr
+}
+
+func (c *fileContext) ast() (fileInfo, error) {
+	if !c.infoLoaded {
+		c.infoLoaded = true
+		if !supportedLanguages[c.ext] {
+			c.infoErr = fmt.Errorf("linguagem não suportada: %s", c.ext)
+			return c.info, c.infoErr
+		}
+		src, err := c.source()
+		if err != nil {
+			c.infoErr = err
+			return c.info, c.infoErr
+		}
+		c.info, c.infoErr = analyzeSource(c.ext, src)
+	}
+	return c.info, c.infoErr
+}
+
 // validateStructure aplica os contratos de "structure" às regras de nomenclatura
 // que casaram com o arquivo.
 func validateStructure(root, path, filename string, cfg LanguageConfig) []Violation {
@@ -47,120 +96,269 @@ func validateStructure(root, path, filename string, cfg LanguageConfig) []Violat
 		return nil
 	}
 
-	ext := filepath.Ext(filename)
-	var info fileInfo
-	analyzed := false
-	var analyzeErr error
-
-	var violations []Violation
-	add := func(ruleName, msg string) {
-		violations = append(violations, Violation{Path: relPath, Rule: ruleName, Message: msg})
+	ctx := &fileContext{
+		path:    path,
+		relPath: relPath,
+		ext:     filepath.Ext(filename),
 	}
 
+	var violations []Violation
 	for _, ruleName := range matched {
 		contract, ok := cfg.Structure[ruleName]
 		if !ok {
 			continue
 		}
+		violations = append(violations, evaluateContract(&contract, ctx, ruleName)...)
+	}
+	return violations
+}
 
-		// Regras de estrutura de pastas (não exigem parsing).
-		if len(contract.Paths) > 0 {
-			okPath := false
-			for _, re := range contract.pathRes {
-				if re.MatchString(relPath) {
-					okPath = true
-					break
-				}
+// evaluateContract aplica um contrato (e suas alternativas anyOf) a um arquivo.
+func evaluateContract(c *Contract, ctx *fileContext, ruleName string) []Violation {
+	severity := c.effectiveSeverity()
+	var violations []Violation
+	add := func(msg string) {
+		violations = append(violations, Violation{
+			Path:     ctx.relPath,
+			Rule:     ruleName,
+			Severity: severity,
+			Message:  msg,
+		})
+	}
+
+	// Condição de aplicação: se falsa, o contrato inteiro é ignorado.
+	if c.When != nil && !conditionMatches(c.When, ctx) {
+		return nil
+	}
+
+	// Regras de estrutura de pastas (não exigem parsing).
+	if len(c.Paths) > 0 {
+		okPath := false
+		for _, re := range c.pathRes {
+			if re.MatchString(ctx.relPath) {
+				okPath = true
+				break
 			}
-			if !okPath {
-				add(ruleName, fmt.Sprintf("caminho %q não permitido (esperado casar com: %s)", relPath, strings.Join(contract.Paths, ", ")))
-			}
 		}
-
-		astRules := len(contract.Annotations) > 0 || len(contract.ForbidImports) > 0 ||
-			len(contract.ForbidReferences) > 0 || contract.TypeName != ""
-		if !astRules {
-			continue
+		if !okPath {
+			add(fmt.Sprintf("caminho %q não permitido (esperado casar com: %s)", ctx.relPath, strings.Join(c.Paths, ", ")))
 		}
+	}
 
-		if !supportedLanguages[ext] {
-			add(ruleName, fmt.Sprintf("validação estrutural não suportada para arquivos %s", ext))
-			continue
-		}
+	hasAnnotationRules := len(c.Annotations) > 0 || len(c.ForbidAnnotations) > 0 ||
+		len(c.AnnotationsAny) > 0 || len(c.AnnotationsText) > 0
+	hasReferenceRules := len(c.ForbidReferences) > 0 || len(c.RequireReferences) > 0 ||
+		len(c.RequireReferencesAny) > 0
+	hasImportRules := len(c.ForbidImports) > 0
+	astRules := hasAnnotationRules || hasReferenceRules || hasImportRules || c.typeNameRe != nil
 
-		if !analyzed {
-			analyzed = true
-			src, err := os.ReadFile(path)
+	if astRules {
+		if !supportedLanguages[ctx.ext] {
+			add(fmt.Sprintf("validação estrutural não suportada para arquivos %s", ctx.ext))
+		} else {
+			info, err := ctx.ast()
 			if err != nil {
-				analyzeErr = err
+				add(fmt.Sprintf("erro ao analisar arquivo: %v", err))
 			} else {
-				info, analyzeErr = analyzeSource(ext, src)
-			}
-		}
-		if analyzeErr != nil {
-			add(ruleName, fmt.Sprintf("erro ao analisar arquivo: %v", analyzeErr))
-			continue
-		}
-
-		// Anotações / decorators.
-		for i, pattern := range contract.Annotations {
-			found := false
-			for _, ann := range info.annotations {
-				if contract.annotationRes[i].MatchString(ann) {
-					found = true
-					break
-				}
-			}
-			if !found {
-				add(ruleName, fmt.Sprintf("anotação/decorator exigido ausente: %s", pattern))
-			}
-		}
-
-		// Imports proibidos.
-		for _, imp := range info.imports {
-			for i, pattern := range contract.ForbidImports {
-				if contract.forbidImportRes[i].MatchString(imp) {
-					add(ruleName, fmt.Sprintf("import proibido %q (padrão: %s)", imp, pattern))
-				}
-			}
-		}
-
-		// Referências proibidas (símbolos/selectors).
-		if len(contract.ForbidReferences) > 0 {
-			if ext != ".go" {
-				add(ruleName, "forbidReferences suportado apenas para arquivos .go")
-			} else {
-				seenRef := make(map[string]bool)
-				for _, ref := range info.references {
-					for i, pattern := range contract.ForbidReferences {
-						if !contract.forbidReferenceRes[i].MatchString(ref) {
-							continue
-						}
-						msg := fmt.Sprintf("referência proibida %q (padrão: %s)", ref, pattern)
-						if !seenRef[msg] {
-							seenRef[msg] = true
-							add(ruleName, msg)
-						}
-					}
-				}
-			}
-		}
-
-		// Nomes de tipos declarados (classes/structs/interfaces/etc).
-		if contract.typeNameRe != nil {
-			if len(info.typeNames) == 0 {
-				add(ruleName, fmt.Sprintf("nenhum tipo declarado encontrado (esperado: %s)", contract.TypeName))
-			} else {
-				for _, name := range info.typeNames {
-					if !contract.typeNameRe.MatchString(name) {
-						add(ruleName, fmt.Sprintf("tipo %q não corresponde a %q", name, contract.TypeName))
-					}
-				}
+				evaluateASTRules(c, ctx, info, add)
 			}
 		}
 	}
 
+	// Regras sobre o conteúdo bruto do arquivo.
+	if len(c.ForbidText) > 0 || len(c.RequireText) > 0 || len(c.RequireTextAny) > 0 {
+		src, err := ctx.source()
+		if err != nil {
+			add(fmt.Sprintf("erro ao ler arquivo: %v", err))
+		} else {
+			content := string(src)
+			for i, pattern := range c.ForbidText {
+				if c.forbidTextRes[i].MatchString(content) {
+					add(fmt.Sprintf("texto proibido encontrado (padrão: %s)", pattern))
+				}
+			}
+			for i, pattern := range c.RequireText {
+				if !c.requireTextRes[i].MatchString(content) {
+					add(fmt.Sprintf("texto exigido ausente: %s", pattern))
+				}
+			}
+			if len(c.RequireTextAny) > 0 && !anyRegexMatchesString(c.requireTextAnyRes, content) {
+				add(fmt.Sprintf("nenhum texto exigido encontrado (esperado algum de: %s)", strings.Join(c.RequireTextAny, ", ")))
+			}
+		}
+	}
+
+	// anyOf: OR entre alternativas. Violações internas só são emitidas se TODAS
+	// as alternativas falharem (e, nesse caso, apenas uma violação do contrato pai).
+	if len(c.AnyOf) > 0 {
+		passed := false
+		var tried []string
+		for i := range c.AnyOf {
+			alt := &c.AnyOf[i]
+			name := alt.Name
+			if name == "" {
+				name = fmt.Sprintf("alternativa-%d", i+1)
+			}
+			tried = append(tried, name)
+			if len(evaluateContract(alt, ctx, ruleName)) == 0 {
+				passed = true
+				break
+			}
+		}
+		if !passed {
+			add(fmt.Sprintf("nenhuma alternativa de anyOf satisfeita (tentadas: %s)", strings.Join(tried, ", ")))
+		}
+	}
+
 	return violations
+}
+
+func evaluateASTRules(c *Contract, ctx *fileContext, info fileInfo, add func(string)) {
+	// Anotações / decorators / comentários.
+	for i, pattern := range c.Annotations {
+		found := false
+		for _, ann := range info.annotations {
+			if c.annotationRes[i].MatchString(ann) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			add(fmt.Sprintf("anotação/decorator exigido ausente: %s", pattern))
+		}
+	}
+
+	seenForbidAnn := make(map[string]bool)
+	for _, ann := range info.annotations {
+		for i, pattern := range c.ForbidAnnotations {
+			if !c.forbidAnnotationRes[i].MatchString(ann) {
+				continue
+			}
+			msg := fmt.Sprintf("anotação/comentário proibido %q (padrão: %s)", ann, pattern)
+			if !seenForbidAnn[msg] {
+				seenForbidAnn[msg] = true
+				add(msg)
+			}
+		}
+	}
+
+	if len(c.AnnotationsAny) > 0 && !anyRegexMatchesValues(c.annotationsAnyRes, info.annotations) {
+		add(fmt.Sprintf("nenhuma anotação/comentário exigido encontrado (esperado algum de: %s)", strings.Join(c.AnnotationsAny, ", ")))
+	}
+
+	if len(c.AnnotationsText) > 0 {
+		joined := strings.Join(info.annotations, "\n")
+		for i, pattern := range c.AnnotationsText {
+			if !c.annotationsTextRes[i].MatchString(joined) {
+				add(fmt.Sprintf("texto de anotações/comentários não corresponde a %q", pattern))
+			}
+		}
+	}
+
+	// Imports proibidos.
+	for _, imp := range info.imports {
+		for i, pattern := range c.ForbidImports {
+			if c.forbidImportRes[i].MatchString(imp) {
+				add(fmt.Sprintf("import proibido %q (padrão: %s)", imp, pattern))
+			}
+		}
+	}
+
+	// Referências (símbolos/selectors).
+	hasReferenceRules := len(c.ForbidReferences) > 0 || len(c.RequireReferences) > 0 ||
+		len(c.RequireReferencesAny) > 0
+	if hasReferenceRules {
+		if ctx.ext != ".go" {
+			add("regras de referências suportadas apenas para arquivos .go")
+		} else {
+			seenRef := make(map[string]bool)
+			for _, ref := range info.references {
+				for i, pattern := range c.ForbidReferences {
+					if !c.forbidReferenceRes[i].MatchString(ref) {
+						continue
+					}
+					msg := fmt.Sprintf("referência proibida %q (padrão: %s)", ref, pattern)
+					if !seenRef[msg] {
+						seenRef[msg] = true
+						add(msg)
+					}
+				}
+			}
+			for i, pattern := range c.RequireReferences {
+				if !anyRegexMatchesValues([]*regexp.Regexp{c.requireReferenceRes[i]}, info.references) {
+					add(fmt.Sprintf("referência exigida ausente: %s", pattern))
+				}
+			}
+			if len(c.RequireReferencesAny) > 0 && !anyRegexMatchesValues(c.requireReferenceAnyRes, info.references) {
+				add(fmt.Sprintf("nenhuma referência exigida encontrada (esperado algum de: %s)", strings.Join(c.RequireReferencesAny, ", ")))
+			}
+		}
+	}
+
+	// Nomes de tipos declarados (classes/structs/interfaces/etc).
+	if c.typeNameRe != nil {
+		if len(info.typeNames) == 0 {
+			add(fmt.Sprintf("nenhum tipo declarado encontrado (esperado: %s)", c.TypeName))
+		} else {
+			for _, name := range info.typeNames {
+				if !c.typeNameRe.MatchString(name) {
+					add(fmt.Sprintf("tipo %q não corresponde a %q", name, c.TypeName))
+				}
+			}
+		}
+	}
+}
+
+func conditionMatches(w *FileCondition, ctx *fileContext) bool {
+	if w == nil || w.empty() {
+		return true
+	}
+
+	if len(w.SourceAny) > 0 {
+		src, err := ctx.source()
+		if err != nil || !anyRegexMatchesString(w.sourceAnyRes, string(src)) {
+			return false
+		}
+	}
+
+	needsInfo := len(w.AnnotationsAny) > 0 || len(w.ReferencesAny) > 0 || len(w.ImportsAny) > 0
+	if needsInfo {
+		info, err := ctx.ast()
+		if err != nil {
+			return false
+		}
+		if len(w.AnnotationsAny) > 0 && !anyRegexMatchesValues(w.annotationAnyRes, info.annotations) {
+			return false
+		}
+		if len(w.ReferencesAny) > 0 && !anyRegexMatchesValues(w.referenceAnyRes, info.references) {
+			return false
+		}
+		if len(w.ImportsAny) > 0 && !anyRegexMatchesValues(w.importAnyRes, info.imports) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func anyRegexMatchesValues(res []*regexp.Regexp, values []string) bool {
+	for _, re := range res {
+		for _, v := range values {
+			if re.MatchString(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func anyRegexMatchesString(res []*regexp.Regexp, s string) bool {
+	for _, re := range res {
+		if re.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func languageForExt(ext string) *ts.Language {

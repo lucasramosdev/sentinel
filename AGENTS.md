@@ -19,6 +19,8 @@ Flags:
 - `--config` (padrão `.rules`): diretório com YAMLs de regras.
 - `--output` / `-o` (padrão `ai`): formato de saída. `ai` = saída estruturada
   (ótima para agentes/parsers); `human` = agrupada por arquivo, resumida e colorida.
+- `--fail-on` (padrão `error`): `error` só falha com violações error; `warning`
+  falha com qualquer warning também.
 - Em `init`, `--root`/`-r` define onde a estrutura é criada (não sobrescreve existentes).
 - Em `init`, `--ext` / `-e` (lista separada por vírgula, com ou sem ponto) cria
   `.rules/<ext>.yaml` com um template (regra de nome e de structure como placeholders
@@ -65,11 +67,30 @@ Bloco `structure` opcional, chaveado pelo nome de uma regra de `names`:
 ```yaml
 structure:
   services:
+    severity: error                    # error (padrão) ou warning
+    when:                              # opcional: só aplica se condição verdadeira
+      annotationsAny: ["^//\\s*Given\\b"]
+      referencesAny: ["Describe"]
+      importsAny: ["net/http"]
+      sourceAny: ["response\\.Code"]
     paths: ["**/service/**"]           # globs de caminho relativo permitidos (**, *, ?)
-    annotations: ["@Service"]           # regex de annotations/decorators exigidos
+    annotations: ["@Service"]           # todos exigidos (comentários/anotações)
+    forbidAnnotations: ["(?i)^//\\s*(Arrange|Act|Assert)\\b"]
+    annotationsAny: ["^//\\s*Given\\b"]     # pelo menos um
+    annotationsText: ["(?s)Given.*When.*Then"]  # texto concatenado em ordem de fonte
     forbidImports: ["\\.controller\\.", "\\.infra\\."]  # regex de imports proibidos
     forbidReferences: ["http\\.StatusConflict"]  # símbolos proibidos (apenas .go)
+    requireReferences: ["^(ginkgo\\.)?Describe$"]      # todos exigidos (.go)
+    requireReferencesAny: ["Describe", "It"]             # pelo menos um (.go)
+    forbidText: ["TODO"]               # conteúdo bruto do arquivo
+    requireText: ["package "]
+    requireTextAny: ["// Given", "Describe"]
     typeName: "^[A-Z][a-zA-Z0-9]+Service$"  # regex para todo tipo declarado no arquivo
+    anyOf:                              # OR entre alternativas (recursivo)
+      - name: comentarios
+        annotations: ["^//\\s*Given\\b", "^//\\s*When\\b", "^//\\s*Then\\b"]
+      - name: ginkgo
+        requireReferences: ["^(ginkgo\\.)?Describe$", "^(ginkgo\\.)?It$"]
 
 directories:
   subentidade:
@@ -90,6 +111,14 @@ Detalhes:
 - `forbidReferences` (apenas `.go`): testa identifiers e selectors completos extraídos
   via Tree-sitter. Ex.: `http\.StatusConflict` bloqueia `http.StatusConflict` mas não
   `http.DetectContentType`; `Repository` detecta chamadas diretas a repositórios.
+- Campos novos: `forbidAnnotations`, `annotationsAny`, `annotationsText`,
+  `requireReferences`, `requireReferencesAny`, `forbidText`, `requireText`,
+  `requireTextAny`, `when` (annotationsAny/referencesAny/importsAny/sourceAny),
+  `anyOf` (alternativas com `name` opcional), `severity` (`error`/`warning`).
+  `annotations` continua exigindo todos; campos do contrato combinam com AND,
+  exceto `anyOf` (OR, emite uma única violação no pai se todas falharem).
+  Violações trazem `[error]`/`[warning]`; warnings não falham por padrão
+  (`--fail-on warning` muda isso).
 - `directories`: cada diretório cujo caminho relativo casar com `paths` e satisfizer
   `when.has` (se definido) precisa conter todos os arquivos de `require` (nomes exatos
   ou globs). Independe da extensão do YAML. `when.has` evita lista manual e falsos

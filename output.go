@@ -58,7 +58,7 @@ func printAI(orphans []string, violations []Violation) {
 	if len(violations) > 0 {
 		fmt.Println("ERRO: Violações de contrato/estrutura:")
 		for _, v := range violations {
-			fmt.Printf(" - %s [%s]: %s\n", v.Path, v.Rule, v.Message)
+			fmt.Printf(" - %s [%s] [%s]: %s\n", v.Path, v.Rule, v.effectiveSeverity(), v.Message)
 		}
 	}
 
@@ -84,9 +84,24 @@ func printHuman(orphans []string, violations []Violation) {
 		filesWithViolations[v.Path] = true
 	}
 	total := len(orphans) + len(violations)
+	errorCount := len(orphans)
+	warningCount := 0
+	for _, v := range violations {
+		if v.effectiveSeverity() == "warning" {
+			warningCount++
+		} else {
+			errorCount++
+		}
+	}
 
-	fmt.Printf("%s Sentinel encontrou %d violação(ões) em %d arquivo(s).\n\n",
-		p.paint(ansiRed, "✗"), total, len(filesWithViolations))
+	headerColor := ansiRed
+	headerSymbol := "✗"
+	if errorCount == 0 {
+		headerColor = ansiYellow
+		headerSymbol = "⚠"
+	}
+	fmt.Printf("%s Sentinel encontrou %d violação(ões) (%d error, %d warning) em %d arquivo(s).\n\n",
+		p.paint(headerColor, headerSymbol), total, errorCount, warningCount, len(filesWithViolations))
 
 	if len(orphans) > 0 {
 		fmt.Printf("%s (%d)\n", p.paint(ansiYellow, "Arquivos fora de regra"), len(orphans))
@@ -115,8 +130,16 @@ func printHuman(orphans []string, violations []Violation) {
 			fmt.Printf("  %s\n", p.paint(ansiCyan, path))
 			for _, v := range byFile[path] {
 				lines := humanViolationLines(v)
-				fmt.Printf("    %s %s %s\n", p.paint(ansiRed, "✗"),
-					p.paint(ansiDim, "["+v.Rule+"]"), lines[0])
+				sev := v.effectiveSeverity()
+				symbol := "✗"
+				color := ansiRed
+				if sev == "warning" {
+					symbol = "⚠"
+					color = ansiYellow
+				}
+				fmt.Printf("    %s %s %s %s\n", p.paint(color, symbol),
+					p.paint(ansiDim, "["+v.Rule+"]"),
+					p.paint(color, "["+sev+"]"), lines[0])
 				for _, extra := range lines[1:] {
 					fmt.Printf("      %s\n", p.paint(ansiDim, extra))
 				}
