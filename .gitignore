@@ -1,0 +1,22 @@
+# Binários
+sentinel
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Artefatos de build/teste
+*.test
+*.out
+coverage.*
+dist/
+
+# IDE / SO
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Regras locais
+.rules/

@@ -1,0 +1,68 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "help" || os.Args[1] == "-h" || os.Args[1] == "--help") {
+		fmt.Print(helpText)
+		return
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "init" {
+		initCmd := flag.NewFlagSet("init", flag.ExitOnError)
+		root := initCmd.String("root", ".", "diretório raiz onde os arquivos serão criados")
+		initCmd.StringVar(root, "r", ".", "alias para --root")
+		exts := initCmd.String("ext", "", "extensões a criar em .rules/ (ex: go,java ou .go,.java)")
+		initCmd.StringVar(exts, "e", "", "alias para --ext")
+		initCmd.Parse(os.Args[2:])
+
+		if err := runInit(*root, parseExtensions(*exts)); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	root := flag.String("root", ".", "diretório raiz do projeto a validar")
+	flag.StringVar(root, "r", ".", "alias para --root")
+	configDir := flag.String("config", ".rules", "diretório com os arquivos YAML de regras")
+	outputMode := flag.String("output", "ai", "modo de visualização: ai (padrão) ou human")
+	flag.StringVar(outputMode, "o", "ai", "alias para --output")
+	flag.Parse()
+
+	if *outputMode != "ai" && *outputMode != "human" {
+		fmt.Fprintf(os.Stderr, "Valor inválido para --output: %q (use \"ai\" ou \"human\")\n", *outputMode)
+		os.Exit(1)
+	}
+
+	configsByExt, err := loadConfigs(*configDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao carregar configurações em %s: %v\n", *configDir, err)
+		os.Exit(1)
+	}
+
+	if len(configsByExt) == 0 {
+		fmt.Println("AVISO: Nenhuma regra de nomenclatura configurada.")
+		return
+	}
+
+	ignorePath := filepath.Join(*root, "sentinel.ignore")
+	ignorePatterns, err := loadIgnorePatterns(ignorePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao carregar %s: %v\n", ignorePath, err)
+		os.Exit(1)
+	}
+
+	orphanedFiles, violations := validateFiles(*root, configsByExt, ignorePatterns)
+
+	printResult(*outputMode, orphanedFiles, violations)
+
+	if len(orphanedFiles) > 0 || len(violations) > 0 {
+		os.Exit(1)
+	}
+}

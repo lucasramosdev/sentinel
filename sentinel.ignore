@@ -1,0 +1,5 @@
+.git
+vendor
+target
+build
+node_modules
