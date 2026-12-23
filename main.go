@@ -52,8 +52,15 @@ func main() {
 	}
 
 	if len(configsByExt) == 0 {
-		fmt.Println("AVISO: Nenhuma regra de nomenclatura configurada.")
-		return
+		plugins, perr := loadPlugins(*configDir)
+		if perr != nil {
+			fmt.Fprintf(os.Stderr, "Erro ao carregar plugins em %s: %v\n", *configDir, perr)
+			os.Exit(1)
+		}
+		if len(plugins) == 0 {
+			fmt.Println("AVISO: Nenhuma regra de nomenclatura configurada.")
+			return
+		}
 	}
 
 	ignorePath := filepath.Join(*root, "sentinel.ignore")
@@ -64,6 +71,13 @@ func main() {
 	}
 
 	orphanedFiles, violations := validateFiles(*root, configsByExt, ignorePatterns)
+
+	pluginViolations, err := runPlugins(*root, *configDir, configsByExt, ignorePatterns)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Erro ao executar plugins: %v\n", err)
+		os.Exit(1)
+	}
+	violations = append(violations, pluginViolations...)
 
 	printResult(*outputMode, orphanedFiles, violations)
 

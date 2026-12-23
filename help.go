@@ -130,6 +130,23 @@ EXEMPLOS:
   sentinel -r ./servico-pagamentos -o human
   sentinel init -r ./svc -e go,java
 
+PLUGINS EXTERNOS (.rules/plugins.yaml):
+  Permite análises específicas de linguagem/biblioteca (ex.: TypeScript/React)
+  sem embutir regras no core. Cada plugin recebe JSON via stdin e devolve JSON
+  via stdout.
+    plugins:
+      - name: typescript-react
+        command: ["node", "scripts/react-plugin.mjs"]
+        extensions: [".ts", ".tsx"]
+        timeoutSeconds: 60
+        options: { ... }         # repassado ao plugin
+  Request (stdin):
+    {"version":1,"root":"/abs/root","files":[{"path":"...","relativePath":"..."}],"options":{...}}
+  Response (stdout):
+    {"findings":[{"path":"src/pages/X.tsx","rule":"react/regra","severity":"warning","message":"...","line":10}]}
+  O core normaliza os findings em violações e aplica --output/--fail-on/exit code.
+  Plugins respeitam sentinel.ignore e ignore por linguagem; extensões são filtradas.
+
 SAÍDA:
   Exit code 0: todos os arquivos seguem as regras (ou nenhuma regra configurada).
                No modo ai a saída de sucesso é apenas "arquitetura ok"; no modo
@@ -137,7 +154,7 @@ SAÍDA:
   Exit code 1: existem arquivos fora das regras ou violações de contrato/estrutura
                (listados em stdout) ou erro de configuração/varredura (em stderr).
   Cada violação estrutural é impressa como:
-     - <caminho> [<regra>]: <mensagem>
+     - <caminho>[:linha] [<regra>] [<severity>]: <mensagem>
   Violações de diretório usam o caminho relativo do diretório com "/" no final.
 
 PARA AGENTES DE IA:

@@ -129,6 +129,29 @@ Detalhes:
 - Uma chave de `structure` sem regra correspondente em `names` gera erro de config.
 - Linguagem com contrato AST mas extensão não suportada gera violação.
 
+## Plugins externos (`.rules/plugins.yaml`)
+
+Análises específicas de linguagem/biblioteca (ex.: TypeScript/React, React Query)
+entram como plugins externos, não no core:
+
+```yaml
+plugins:
+  - name: typescript-react
+    command: ["node", "scripts/plugin.mjs"]
+    extensions: [".ts", ".tsx"]
+    timeoutSeconds: 60
+    options: {}
+```
+
+- Request JSON no stdin: `{version:1, root, files:[{path, relativePath}], options}`.
+- Response JSON no stdout: `{findings:[{path, rule?, severity?, message, line?}]}`.
+- `severity` padrão `error`; `rule` padrão é o `name` do plugin; `path` relativo à raiz.
+- Findings entram na mesma saída/severidade/`--fail-on`/exit code.
+- Plugins respeitam `sentinel.ignore` e `ignore` da linguagem; `plugins.yaml` não é
+  uma linguagem. Erros de plugin (exit != 0, JSON/finding inválido) saem com exit 1.
+- Use `root`/`files` no plugin para ler o projeto e usar ferramentas da stack
+  (TypeScript Compiler API, ESLint etc.). Testes de comportamento ficam no CI.
+
 ## Interpretação da saída
 
 - Exit 0: tudo válido, ou nenhum YAML configurado (imprime AVISO).
@@ -155,5 +178,6 @@ Detalhes:
 - `init.go`: lógica do `init`.
 - `validator.go`: parsing Tree-sitter, contratos, referências e validação estrutural.
 - `matcher.go`: varredura, seleção por nome/caminho e regras de diretório.
+- `plugins.go`: carregamento e execução de plugins externos (JSON stdin/stdout).
 - `help.go`: texto de ajuda (`sentinel help`).
 - `output.go`: renderização dos modos `ai` e `human`.

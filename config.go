@@ -125,7 +125,12 @@ func loadConfigs(dir string) (map[string]LanguageConfig, error) {
 			continue
 		}
 
-		targetExt := "." + strings.TrimSuffix(entry.Name(), ext)
+		baseName := strings.TrimSuffix(entry.Name(), ext)
+		if baseName == "plugins" {
+			// .rules/plugins.yaml é configuração global de plugins, não uma linguagem.
+			continue
+		}
+		targetExt := "." + baseName
 
 		fullPath := filepath.Join(dir, entry.Name())
 		data, err := os.ReadFile(fullPath)

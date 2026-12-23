@@ -19,6 +19,7 @@ type Violation struct {
 	Rule     string
 	Severity string
 	Message  string
+	Line     int
 }
 
 func (v Violation) effectiveSeverity() string {

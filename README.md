@@ -185,6 +185,96 @@ directories:
 
 Todo diretório cujo caminho relativo casar com `paths` e satisfizer `when.has` (se definido) deve conter todos os arquivos de `require`. O `when.has` evita manter lista manual de subentidades e evita confundir diretórios auxiliares (`files`, `storage`) que não possuem `entity.go`. Diretórios ignorados pelo `sentinel.ignore` não são validados.
 
+## Plugins externos (análises específicas de linguagem/biblioteca)
+
+O core do Sentinel não embute regras de TypeScript, React ou React Query. Para
+análises semânticas/tipos/comportamento de biblioteca, use `.rules/plugins.yaml`:
+
+```yaml
+plugins:
+  - name: typescript-react
+    command: ["node", "scripts/sentinel-react-plugin.mjs"]
+    extensions: [".ts", ".tsx"]
+    timeoutSeconds: 60
+    options:
+      forbidAny: true
+      # opções livremente interpretadas pelo plugin
+```
+
+O Sentinel executa o comando com `cwd` na raiz validada, envia um JSON no stdin e
+lê um JSON no stdout:
+
+```json
+// stdin (request)
+{
+  "version": 1,
+  "root": "/abs/path/projeto",
+  "files": [
+    {"path": "/abs/path/projeto/src/pages/Orders.tsx", "relativePath": "src/pages/Orders.tsx"}
+  ],
+  "options": {"forbidAny": true}
+}
+
+// stdout (response)
+{
+  "findings": [
+    {
+      "path": "src/pages/Orders.tsx",
+      "rule": "react-query/optimistic-rollback",
+      "severity": "error",
+      "message": "useMutation com update otimista sem rollback em onError",
+      "line": 42
+    }
+  ]
+}
+```
+
+Regras:
+- `rule` padrão é o `name` do plugin; `severity` padrão é `error` (`error` ou `warning`);
+- `path` pode ser relativo à raiz (recomendado) ou absoluto; `line` é opcional;
+- o plugin pode ler arquivos do disco usando `root`/`files`, por exemplo para usar
+  o TypeScript Compiler API (`typescript` do projeto) e o type checker;
+- `plugins.yaml` não é tratado como configuração de linguagem;
+- plugins respeitam `sentinel.ignore` e o `ignore` do YAML da extensão;
+- erro de execução, JSON inválido ou finding inválido faz o comando falhar com exit 1.
+
+Exemplo de plugin mínimo em Node (detecção real de nó de tipo `any` via TypeScript,
+sem confundir com `expect.any(String)` ou string `"any"`):
+
+```js
+// scripts/sentinel-react-plugin.mjs
+import ts from "typescript";
+import fs from "node:fs";
+import path from "node:path";
+
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const req = JSON.parse(input);
+const findings = [];
+
+for (const f of req.files) {
+  const src = fs.readFileSync(f.path, "utf8");
+  const sf = ts.createSourceFile(f.path, src, ts.ScriptTarget.Latest, true);
+  const visit = (node) => {
+    if (node.kind === ts.SyntaxKind.AnyKeyword && req.options?.forbidAny) {
+      findings.push({
+        path: f.relativePath,
+        rule: "typescript/no-any",
+        severity: "error",
+        message: "uso explícito do tipo any",
+        line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+process.stdout.write(JSON.stringify({ findings }));
+```
+
+Análises de camadas/chamadas e React Query podem viver no mesmo plugin (AST/type
+checker/ESLint API do projeto); testes de comportamento continuam no Vitest/CI.
+
 ## Estrutura do projeto
 
 ```
@@ -193,6 +283,7 @@ sentinel/
 ├── config.go      # Leitura dos YAMLs, compilação de regex/globs e sentinel.ignore
 ├── matcher.go     # Varredura (filepath.WalkDir) e aplicação das regras
 ├── validator.go   # Parsing Tree-sitter e validação de contratos/estrutura
+├── plugins.go     # Suporte a plugins externos (.rules/plugins.yaml)
 ├── init.go        # Lógica do `sentinel init`
 ├── help.go        # Texto do `sentinel help`
 ├── AGENTS.md      # Guia para agentes de IA

@@ -58,7 +58,11 @@ func printAI(orphans []string, violations []Violation) {
 	if len(violations) > 0 {
 		fmt.Println("ERRO: Violações de contrato/estrutura:")
 		for _, v := range violations {
-			fmt.Printf(" - %s [%s] [%s]: %s\n", v.Path, v.Rule, v.effectiveSeverity(), v.Message)
+			loc := v.Path
+			if v.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", v.Path, v.Line)
+			}
+			fmt.Printf(" - %s [%s] [%s]: %s\n", loc, v.Rule, v.effectiveSeverity(), v.Message)
 		}
 	}
 
@@ -137,9 +141,13 @@ func printHuman(orphans []string, violations []Violation) {
 					symbol = "⚠"
 					color = ansiYellow
 				}
-				fmt.Printf("    %s %s %s %s\n", p.paint(color, symbol),
+				lineLabel := ""
+				if v.Line > 0 {
+					lineLabel = fmt.Sprintf(": %d", v.Line)
+				}
+				fmt.Printf("    %s %s %s %s%s\n", p.paint(color, symbol),
 					p.paint(ansiDim, "["+v.Rule+"]"),
-					p.paint(color, "["+sev+"]"), lines[0])
+					p.paint(color, "["+sev+"]"), lines[0], lineLabel)
 				for _, extra := range lines[1:] {
 					fmt.Printf("      %s\n", p.paint(ansiDim, extra))
 				}
